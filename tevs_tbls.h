@@ -106,6 +106,12 @@ static struct sensor_info tevs_sensor_table[] = {
 	{ .sensor_name = "TEVS-AR0822",
 	  .res_list = ar0822_res_list,
 	  .res_list_size = ARRAY_SIZE(ar0822_res_list) },
+	/* TEVM = TEVS + onboard IMU (same sensor/ISP, extra IMU at 0x6a).
+	 * Our module reports itself as "TEVM-AR0822" in its header info;
+	 * this driver snapshot only had the "TEVS-" name in its table. */
+	{ .sensor_name = "TEVM-AR0822",
+	  .res_list = ar0822_res_list,
+	  .res_list_size = ARRAY_SIZE(ar0822_res_list) },
 	{ .sensor_name = "TEVS-AR1335",
 	  .res_list = ar1335_res_list,
 	  .res_list_size = ARRAY_SIZE(ar1335_res_list) },
