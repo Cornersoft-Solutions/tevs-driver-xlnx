@@ -616,11 +616,29 @@ static int tevs_set_stream(struct v4l2_subdev *sub_dev, int enable)
 	dev_dbg(sub_dev->dev, "%s() enable [%x]\n", __func__, enable);
 
 	if (enable == 0) {
-		if (!(tevs->hw_reset_mode | tevs_check_trigger_mode(tevs)))
+		int trig = tevs_check_trigger_mode(tevs);
+
+		dev_info(sub_dev->dev,
+			 "%s(): STOP - hw_reset_mode=%d trigger_mode=%d -> %s\n",
+			 __func__, tevs->hw_reset_mode, trig,
+			 !(tevs->hw_reset_mode | trig) ? "calling tevs_standby(1)" : "SKIPPING standby");
+		if (!(tevs->hw_reset_mode | trig)) {
 			ret = tevs_standby(tevs, 1);
+			dev_info(sub_dev->dev, "%s(): tevs_standby(1) returned %d\n",
+				 __func__, ret);
+		}
 	} else {
-		if (!(tevs->hw_reset_mode | tevs_check_trigger_mode(tevs)))
+		int trig = tevs_check_trigger_mode(tevs);
+
+		dev_info(sub_dev->dev,
+			 "%s(): START - hw_reset_mode=%d trigger_mode=%d -> %s\n",
+			 __func__, tevs->hw_reset_mode, trig,
+			 !(tevs->hw_reset_mode | trig) ? "calling tevs_standby(0)" : "SKIPPING standby");
+		if (!(tevs->hw_reset_mode | trig)) {
 			ret = tevs_standby(tevs, 0);
+			dev_info(sub_dev->dev, "%s(): tevs_standby(0) returned %d\n",
+				 __func__, ret);
+		}
 
 		if (ret == 0) {
 			int fps = tevs_sensor_table[tevs->selected_sensor]
@@ -682,7 +700,21 @@ static int tevs_enum_mbus_code(struct v4l2_subdev *sub_dev,
 
 	dev_dbg(sub_dev->dev, "%s()\n", __func__);
 
-	code->code = MEDIA_BUS_FMT_UYVY8_2X8;
+	/* Report the mbus code the platform's mipi_csi2_rx_subsystem sink pad
+	 * actually enumerates. v4l2_subdev_link_validate_default() requires an
+	 * exact numeric match between linked pads' codes, so we can't report
+	 * our driver-default UYVY8_2X8. VYYUYY8_1X24 (tried previously) is
+	 * NOT a valid substitute - per xilinx-csi2rxss.c's own
+	 * xcsi2dt_mbus_lut[], VYYUYY8_1X24 corresponds to MIPI CSI-2 datatype
+	 * YUV420_8B (0x18), while UYVY8_1X16 corresponds to YUV422_8B (0x1e) -
+	 * confirmed against both the kernel's include/media/mipi-csi2.h and
+	 * drivers/media/i2c/ap1302.c's format table (which explicitly tags
+	 * VYYUYY8_1X24 as YUV_420). Our sensor outputs genuine 4:2:2 data
+	 * (Vivado CMN_PXL_FORMAT=YUV422_8bit), so UYVY8_1X16 is the correct
+	 * code - same YUV 4:2:2 subsampling as our native UYVY8_2X8, just
+	 * packed 2 samples per 16-bit bus word instead of 1 sample per 8-bit
+	 * bus word to match this CSI-2 RX pad's bus width convention. */
+	code->code = MEDIA_BUS_FMT_UYVY8_1X16;
 
 	return 0;
 }
@@ -751,7 +783,7 @@ static int tevs_set_fmt(struct v4l2_subdev *sub_dev,
 		tevs_sensor_table[tevs->selected_sensor].res_list[i].width;
 	mbus_fmt->height =
 		tevs_sensor_table[tevs->selected_sensor].res_list[i].height;
-	mbus_fmt->code = MEDIA_BUS_FMT_UYVY8_2X8;
+	mbus_fmt->code = MEDIA_BUS_FMT_UYVY8_1X16;
 	mbus_fmt->colorspace = V4L2_COLORSPACE_SRGB;
 	mbus_fmt->ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(mbus_fmt->colorspace);
 	mbus_fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
@@ -2141,7 +2173,7 @@ static int tevs_probe(struct i2c_client *client)
 	fmt->height =
 		tevs_sensor_table[tevs->selected_sensor].res_list[0].height;
 	fmt->field = V4L2_FIELD_NONE;
-	fmt->code = MEDIA_BUS_FMT_UYVY8_2X8;
+	fmt->code = MEDIA_BUS_FMT_UYVY8_1X16;
 	fmt->colorspace = V4L2_COLORSPACE_SRGB;
 	fmt->ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(fmt->colorspace);
 	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
