@@ -326,6 +326,7 @@ struct tevs {
 	bool supports_over_4k_res;
 	bool hw_reset_mode;
 	int trigger_mode;
+	bool streaming;
 	char *sensor_name;
 	int vc_id;
 
@@ -608,6 +609,8 @@ static int tevs_set_stream(struct v4l2_subdev *sub_dev, int enable)
 	struct tevs *tevs = container_of(sub_dev, struct tevs, v4l2_subdev);
 	int ret = 0;
 	u8 exp[4] = { 0 };
+	int trig;
+	ktime_t t0 = ktime_get();
 
 	if (tevs->selected_mode >=
 	    tevs_sensor_table[tevs->selected_sensor].res_list_size)
@@ -615,76 +618,95 @@ static int tevs_set_stream(struct v4l2_subdev *sub_dev, int enable)
 
 	dev_dbg(sub_dev->dev, "%s() enable [%x]\n", __func__, enable);
 
-	if (enable == 0) {
-		int trig = tevs_check_trigger_mode(tevs);
+	/*
+	 * Both xilinx-csi2rxss (for its remote sensor) and the xvip graph
+	 * (for every entity in the pipeline) call s_stream on this subdev,
+	 * so each start/stop arrives twice. Only act on a real state change:
+	 * re-running the start sequence reprograms the ISP while it is
+	 * already streaming.
+	 */
+	if (!!enable == tevs->streaming) {
+		dev_info(sub_dev->dev, "%s(%d): already in that state, ignoring\n",
+			 __func__, enable);
+		return 0;
+	}
 
+	trig = tevs_check_trigger_mode(tevs);
+
+	if (enable == 0) {
 		dev_info(sub_dev->dev,
 			 "%s(): STOP - hw_reset_mode=%d trigger_mode=%d -> %s\n",
 			 __func__, tevs->hw_reset_mode, trig,
 			 !(tevs->hw_reset_mode | trig) ? "calling tevs_standby(1)" : "SKIPPING standby");
 		if (!(tevs->hw_reset_mode | trig)) {
 			ret = tevs_standby(tevs, 1);
-			dev_info(sub_dev->dev, "%s(): tevs_standby(1) returned %d\n",
-				 __func__, ret);
+			dev_info(sub_dev->dev, "%s(): tevs_standby(1) returned %d (%lld us)\n",
+				 __func__, ret, ktime_us_delta(ktime_get(), t0));
 		}
+		tevs->streaming = false;
 	} else {
-		int trig = tevs_check_trigger_mode(tevs);
+		int fps = tevs_sensor_table[tevs->selected_sensor]
+				  .res_list[tevs->selected_mode]
+				  .framerates;
 
 		dev_info(sub_dev->dev,
 			 "%s(): START - hw_reset_mode=%d trigger_mode=%d -> %s\n",
 			 __func__, tevs->hw_reset_mode, trig,
-			 !(tevs->hw_reset_mode | trig) ? "calling tevs_standby(0)" : "SKIPPING standby");
+			 !(tevs->hw_reset_mode | trig) ? "configure, then tevs_standby(0)" : "SKIPPING standby");
+
+		/*
+		 * Program the preview path while the ISP is still in standby,
+		 * then wake it, so it never streams with a stale configuration
+		 * or gets reconfigured mid-frame.
+		 */
+		dev_dbg(sub_dev->dev, "%s() width=%d, height=%d\n", __func__,
+			tevs_sensor_table[tevs->selected_sensor]
+				.res_list[tevs->selected_mode]
+				.width,
+			tevs_sensor_table[tevs->selected_sensor]
+				.res_list[tevs->selected_mode]
+				.height);
+		tevs_i2c_write_16b(tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_FORMAT,
+				   0x50);
+		tevs_i2c_write_16b(
+			tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_HINF_CTRL,
+			0x10 | (tevs->continuous_clock << 5) |
+				(tevs->data_lanes));
+		tevs_i2c_write_16b(tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_MIPI_CTRL,
+				   tevs->vc_id);
+		tevs_i2c_write_16b(
+			tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_SENSOR_MODE,
+			tevs_sensor_table[tevs->selected_sensor]
+				.res_list[tevs->selected_mode]
+				.mode);
+		tevs_i2c_write_16b(
+			tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_WIDTH,
+			tevs_sensor_table[tevs->selected_sensor]
+				.res_list[tevs->selected_mode]
+				.width);
+		tevs_i2c_write_16b(
+			tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_HEIGHT,
+			tevs_sensor_table[tevs->selected_sensor]
+				.res_list[tevs->selected_mode]
+				.height);
+		tevs_i2c_write_16b(tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_MAX_FPS,
+				   fps);
+		dev_info(sub_dev->dev, "%s(): preview configured (%lld us)\n",
+			 __func__, ktime_us_delta(ktime_get(), t0));
+
 		if (!(tevs->hw_reset_mode | trig)) {
 			ret = tevs_standby(tevs, 0);
-			dev_info(sub_dev->dev, "%s(): tevs_standby(0) returned %d\n",
-				 __func__, ret);
+			dev_info(sub_dev->dev, "%s(): tevs_standby(0) returned %d (%lld us)\n",
+				 __func__, ret, ktime_us_delta(ktime_get(), t0));
 		}
 
 		if (ret == 0) {
-			int fps = tevs_sensor_table[tevs->selected_sensor]
-					  .res_list[tevs->selected_mode]
-					  .framerates;
-			dev_dbg(sub_dev->dev, "%s() width=%d, height=%d\n",
-				__func__,
-				tevs_sensor_table[tevs->selected_sensor]
-					.res_list[tevs->selected_mode]
-					.width,
-				tevs_sensor_table[tevs->selected_sensor]
-					.res_list[tevs->selected_mode]
-					.height);
-			tevs_i2c_write_16b(tevs,
-					   HOST_COMMAND_ISP_CTRL_PREVIEW_FORMAT,
-					   0x50);
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_HINF_CTRL,
-				0x10 | (tevs->continuous_clock << 5) |
-					(tevs->data_lanes));
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_MIPI_CTRL,
-				tevs->vc_id);
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_SENSOR_MODE,
-				tevs_sensor_table[tevs->selected_sensor]
-					.res_list[tevs->selected_mode]
-					.mode);
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_WIDTH,
-				tevs_sensor_table[tevs->selected_sensor]
-					.res_list[tevs->selected_mode]
-					.width);
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_HEIGHT,
-				tevs_sensor_table[tevs->selected_sensor]
-					.res_list[tevs->selected_mode]
-					.height);
-			tevs_i2c_write_16b(
-				tevs, HOST_COMMAND_ISP_CTRL_PREVIEW_MAX_FPS,
-				fps);
 			if (tevs->max_fps)
 				tevs->max_fps->cur.val = fps;
 			tevs_i2c_read(tevs, TEVS_AE_MANUAL_EXP_TIME, exp, 4);
 			tevs->exp_time->cur.val = be32_to_cpup((__be32 *)exp) &
 						  TEVS_AE_MANUAL_EXP_TIME_MASK;
+			tevs->streaming = true;
 		}
 	}
 
