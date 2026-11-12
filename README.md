@@ -30,6 +30,16 @@ module outside of a full `linux-tn-imx` kernel tree.
    this platform's `mipi_csi2_rx_subsystem` sink pad (required for
    `v4l2_subdev_link_validate_default()` to pass), and added
    `dev_info()` logging around `tevs_set_stream()`'s standby calls.
+3. **`tevs_main.c`**: fixed a repeat-open "Stream Line Buffer Full!"
+   hang on the CSI-2 RX — every camera open after the first in a boot
+   used to fail. `xilinx-csi2rxss` and the xvip graph both call
+   `s_stream` on this subdev, so `tevs_set_stream()` woke the ISP
+   before writing its preview configuration on each start, and ran
+   twice per actual stream transition. Now it programs the preview
+   path while still in standby, wakes the ISP last, and ignores a
+   repeated call that doesn't change streaming state. Verified on
+   hardware: 12+ consecutive open/capture/close cycles across
+   multiple boots with no recurrence.
 
 See individual commit messages for full technical justification.
 
